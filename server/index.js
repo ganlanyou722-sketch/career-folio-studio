@@ -26,6 +26,7 @@ const PORT = Number(
 const MIME = {
   ".html": "text/html; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
+  ".mjs": "text/javascript; charset=utf-8",
   ".css": "text/css; charset=utf-8",
   ".svg": "image/svg+xml",
   ".png": "image/png",
@@ -33,6 +34,13 @@ const MIME = {
   ".json": "application/json; charset=utf-8",
   ".txt": "text/plain; charset=utf-8",
 };
+
+// Only these browser builds are public. Keep the rest of node_modules outside the web root.
+const documentAssets = new Map([
+  ["/vendor/resume-documents/pdf-parse.es.js", "pdf-parse/dist/pdf-parse/web/pdf-parse.es.js"],
+  ["/vendor/resume-documents/pdf.worker.mjs", "pdf-parse/dist/pdf-parse/web/pdf.worker.mjs"],
+  ["/vendor/resume-documents/mammoth.browser.min.js", "mammoth/mammoth.browser.min.js"],
+]);
 
 const routes = {
   "GET /api/health": () => ({
@@ -111,8 +119,11 @@ function serveStatic(req, res) {
   let urlPath;
   try { urlPath = decodeURIComponent((req.url || "/").split("?")[0]); }
   catch { return send(res, 400, { ok: false, error: "invalid path" }); }
-  const target = path.resolve(ROOT, "." + (urlPath === "/" ? "/index.html" : urlPath));
-  if (!target.startsWith(ROOT + path.sep)) return send(res, 403, { ok: false, error: "forbidden" });
+  const asset = documentAssets.get(urlPath);
+  const target = asset
+    ? path.join(__dirname, "..", "node_modules", asset)
+    : path.resolve(ROOT, "." + (urlPath === "/" ? "/index.html" : urlPath));
+  if (!asset && !target.startsWith(ROOT + path.sep)) return send(res, 403, { ok: false, error: "forbidden" });
   fs.stat(target, (err, stat) => {
     if (err || !stat.isFile()) return send(res, 404, { ok: false, error: "not found" });
     res.writeHead(200, {

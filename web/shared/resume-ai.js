@@ -52,9 +52,11 @@
   }
   async function request(action, payload, root, signal) {
     const info = await getStatus();
-    if (info.static) throw new Error("当前地址未提供文件解析或 AI 服务。请使用腾讯云上的好好投网址，也可以粘贴原文。");
+    if (info.static) throw new Error("请打开腾讯云上的好好投，使用扫描件识别或 AI 改写。");
     if (info.unreachable) throw new Error("暂时连不上服务，请稍后重试。");
-    if (info.setupRequired) throw new Error("请由管理员先在腾讯云配置站点地址和体验码。");
+    if (info.setupRequired) throw new Error("云端识别和改写还未启用。请联系邀请人，或粘贴原文继续导入。");
+    if (action === "tailor" && !info.available) throw new Error("AI 改写服务尚未配置，请联系邀请人。");
+    signal?.throwIfAborted();
     bindGate(root, info);
     const field = root.querySelector(".ai-invite input");
     const code = field ? field.value.trim() : storedInvite();
@@ -88,9 +90,66 @@
     if (code) try { sessionStorage.setItem("folio.ai.invite", code); } catch {}
     return data.data;
   }
+  const documentAsset = name => new URL("vendor/resume-documents/" + name, document.baseURI).href;
+  const parserUnavailable = () => new Error("暂时无法加载文档读取组件，请刷新后重试，或粘贴原文。");
+  let mammothLoader;
+  function loadMammoth() {
+    if (!mammothLoader) mammothLoader = new Promise((resolve, reject) => {
+      const script = document.createElement("script");
+      script.src = documentAsset("mammoth.browser.min.js");
+      script.onload = () => window.mammoth ? resolve(window.mammoth) : reject(parserUnavailable());
+      script.onerror = () => reject(parserUnavailable());
+      document.head.append(script);
+    }).catch(error => {
+      mammothLoader = null;
+      throw error;
+    });
+    return mammothLoader;
+  }
+  async function readWord(file) {
+    const mammoth = await loadMammoth();
+    try {
+      return (await mammoth.extractRawText({ arrayBuffer: await file.arrayBuffer() })).value.trim();
+    } catch {
+      throw new Error("无法读取这份 DOCX，请另存为 DOCX 后重试，或粘贴原文。");
+    }
+  }
+  async function readPDF(file) {
+    const { PDFParse } = await import(documentAsset("pdf-parse.es.js")).catch(() => {
+      throw parserUnavailable();
+    });
+    PDFParse.setWorker(documentAsset("pdf.worker.mjs"));
+    const parser = new PDFParse({
+      data: await file.arrayBuffer(), isEvalSupported: false, verbosity: 0,
+    });
+    try {
+      if ((await parser.getInfo()).total > 16) {
+        throw new Error("PDF 超过 16 页，请只上传简历或 JD 对应的页面。");
+      }
+      const { pages } = await parser.getText();
+      if (pages.some(page => !/[\p{L}\p{N}]/u.test(page.text))) return null;
+      return pages.map(page => page.text.trim()).join("\n\n");
+    } catch (error) {
+      if (error.name === "PasswordException") throw new Error("请先解除 PDF 密码保护，再导入。");
+      if (error.name === "InvalidPDFException" || error.name === "UnknownErrorException") {
+        throw new Error("无法读取这份 PDF，请检查文件是否损坏，或粘贴原文。");
+      }
+      throw error;
+    } finally {
+      await parser.destroy();
+    }
+  }
   async function readFile(file, root, signal) {
     if (!file.size || file.size > 8 * 1024 * 1024) throw new Error("请选择 8 MB 以内的非空文件。");
     if (/\.(txt|md)$/i.test(file.name)) return file.text();
+    if (/\.docx$/i.test(file.name)) return readWord(file);
+    if (/\.pdf$/i.test(file.name)) {
+      const text = await readPDF(file);
+      if (text !== null) return text;
+    } else if (!/\.(png|jpe?g|webp)$/i.test(file.name)) {
+      throw new Error("请选择 PDF、DOCX、TXT 或 JPG／PNG／WebP 图片。");
+    }
+    signal?.throwIfAborted();
     const base64 = await new Promise((resolve, reject) => {
       const reader = new FileReader();
       reader.onload = () => resolve(String(reader.result).split(",")[1]);

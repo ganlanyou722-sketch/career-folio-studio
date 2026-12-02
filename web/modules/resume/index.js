@@ -357,31 +357,37 @@
     modal(
       "导入原简历",
       '<p>选择 PDF、DOCX、TXT 或简历截图。导入后请核对文字和分段，工作台会创建可编辑底稿。</p>' +
-      '<p class="ai-note">文档由工作台提取文字。扫描页和截图会交由配置的视觉模型转录。</p>' +
+      '<p class="ai-note">PDF 文字稿、DOCX 和 TXT 在浏览器内读取。含扫描页的 PDF 或截图会使用云端识别，可能需要体验码。</p>' +
       (ai?.gate || "") +
       '<label class="re-label">简历原文<textarea rows="9" maxlength="18000" placeholder="也可直接粘贴简历原文"></textarea></label>' +
-      (ai?.statusLine || "") + '<div class="re-actions"><label class="re-btn">' + ico("upload") +
-      '选择文件<input type="file" accept=".pdf,.docx,.txt,.png,.jpg,.jpeg,.webp" hidden></label>' +
+      (ai?.statusLine || "") + '<div class="re-actions">' +
+        btn("choose-file", "选择文件", "upload") +
+        '<input type="file" accept=".pdf,.docx,.txt,.png,.jpg,.jpeg,.webp" hidden>' +
         '<button type="button" class="re-btn" data-ai="retry-file" hidden>重试读取</button>' +
         btn("import", "确认文字并创建底稿", "check", "re-primary") + "</div>",
       (m, close) => {
-        const input = m.querySelector("textarea"), submit = m.querySelector("[data-action]");
+        const input = m.querySelector("textarea"), submit = m.querySelector('[data-action="import"]');
         const fileInput = m.querySelector("[type=file]"), status = m.querySelector(".ai-status");
+        const chooseFile = m.querySelector('[data-action="choose-file"]');
         const retry = m.querySelector('[data-ai="retry-file"]');
-        let pendingFile;
-        ai?.getStatus().then(info => {
-          if (!m.isConnected) return;
-          ai.bindGate(m, info);
-          if (info.static && !status.textContent) status.textContent = "这个地址可粘贴原文或读取 TXT。PDF、Word 和图片请到腾讯云上的好好投导入。";
+        const cancel = new AbortController();
+        const observer = new MutationObserver(() => {
+          if (!m.isConnected) {
+            observer.disconnect();
+            cancel.abort();
+          }
         });
+        observer.observe(document.querySelector("#overlay"), { childList: true });
+        let pendingFile;
+        chooseFile.onclick = () => fileInput.click();
         async function readSelectedFile() {
           if (!pendingFile || fileInput.disabled) return;
           const before = input.value;
-          submit.disabled = fileInput.disabled = true;
+          submit.disabled = chooseFile.disabled = fileInput.disabled = true;
           retry.hidden = true;
-          if (status) status.textContent = "正在连接文件服务并提取原文，首次打开可能需要稍等…";
+          if (status) status.textContent = "正在提取原文…";
           try {
-            const raw = ai ? await ai.readFile(pendingFile, m) : await pendingFile.text();
+            const raw = ai ? await ai.readFile(pendingFile, m, cancel.signal) : await pendingFile.text();
             if (!m.isConnected) return;
             if (raw.length > 18000) throw new Error("正文超过 18,000 字符，请缩小范围再导入。");
             if (!raw.trim()) throw new Error("这份文件没有可读取的文字。");
@@ -395,7 +401,7 @@
             if (status) status.textContent = error.name === "TimeoutError" ? "文件读取超时，请重试。" : error.message;
             else toast(error.message);
           } finally {
-            submit.disabled = fileInput.disabled = false;
+            submit.disabled = chooseFile.disabled = fileInput.disabled = false;
           }
         }
         retry.onclick = readSelectedFile;

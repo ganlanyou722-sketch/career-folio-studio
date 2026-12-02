@@ -59,7 +59,7 @@ node --test tools/skills.test.mjs
 
 默认调用 DeepSeek 官方 Chat Completions 的 `deepseek-flash`，覆盖文字改写、事实复核和截图转录。可设置 `CV_MODEL_NAME=deepseek-v4-pro` 将文字改写和复核切换到 V4 Pro，截图仍交给 Flash。使用其他兼容服务时，填写其完整 `CV_MODEL_ENDPOINT`、`CV_MODEL_NAME` 和该服务自己的 `CV_MODEL_KEY`。使用 DeepSeek 以外的地址时，服务不会发送 `DEEPSEEK_API_KEY`。[DeepSeek 模型与价格](https://api-docs.deepseek.com/quick_start/pricing/)
 
-1. 在简历优化台导入 PDF、DOCX、TXT 或图片，核对提取的原文，再创建可编辑底稿。PDF 有文字层时直接提取文字，扫描页与截图走视觉识别。导入后的版式采用工作台的 A4 画布，复杂文档的分栏顺序需要核对。
+1. 在简历优化台导入 PDF、DOCX、TXT 或图片，核对提取的原文，再创建可编辑底稿。有文字层的 PDF、DOCX 和 TXT 在浏览器内读取，可以直接创建底稿。含扫描页的 PDF 或截图使用云端视觉识别，可能需要体验码。导入后的版式采用工作台的 A4 画布，复杂文档的分栏顺序需要核对。
 2. 在岗位匹配台上传或粘贴目标 JD。要转录图片，先勾选视觉识别。核对公司、岗位与要求，点击「据此去优化简历」。没有底稿时，填写简历后会回到同一个 JD。
 3. 选择指定的工作稿或归档版本，查看原文、建议、对应 JD 要求、证据和理由。取消勾选不采纳的建议后保存岗位副本，可继续编辑或导出。原稿可在简历仓库通过「切换工作稿」找回。
 
