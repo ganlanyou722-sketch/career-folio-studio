@@ -327,6 +327,34 @@
 .match-status:empty {
   display: none;
 }
+.match-ai-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 18px;
+  align-items: end;
+  padding: 0 24px 16px;
+  color: var(--match-soft);
+  font-size: 13px;
+}
+.match-ai-controls[hidden],
+.match-page [data-local][hidden] {
+  display: none;
+}
+.match-ai-controls p,
+.match-ai-insight p {
+  margin: 5px 0 0;
+}
+.match-page [data-local] {
+  margin: 8px 0 0 10px;
+}
+.match-ai-insight {
+  margin-bottom: 14px;
+  padding: 14px 16px;
+  border: 1px solid var(--match-line);
+  border-radius: 12px;
+  background: #edf2e9;
+  line-height: 1.65;
+}
 .match-sectionhead {
   margin: 26px 0 14px;
 }

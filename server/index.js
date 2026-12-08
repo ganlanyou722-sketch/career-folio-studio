@@ -159,14 +159,18 @@ async function serveAI(req, res, pathname) {
   if (req.method !== "POST" || !sameOrigin(req) || !req.headers["content-type"]?.startsWith("application/json")) {
     return send(res, 403, { ok: false, error: "请从工作台页面发起请求。" });
   }
-  const extract = pathname === "/api/ai/extract";
-  if (!extract && pathname !== "/api/ai/tailor") return send(res, 404, { ok: false, error: "接口不存在。" });
+  const handler = new Map([
+    ["/api/ai/extract", ai.readDocument],
+    ["/api/ai/tailor", ai.tailor],
+    ["/api/ai/match", ai.match],
+  ]).get(pathname);
+  if (!handler) return send(res, 404, { ok: false, error: "接口不存在。" });
   ai.authorize(req.headers["x-folio-invite"]);
   if (active >= 3) return send(res, 429, { ok: false, error: "当前处理人数较多，请稍后重试。" });
   active++;
   try {
-    const body = await readBody(req, extract ? 11_200_000 : 210_000);
-    const result = await (extract ? ai.readDocument(body) : ai.tailor(body));
+    const body = await readBody(req, pathname === "/api/ai/extract" ? 11_200_000 : 250_000);
+    const result = await handler(body);
     return send(res, 200, { ok: true, data: result });
   } finally {
     active--;

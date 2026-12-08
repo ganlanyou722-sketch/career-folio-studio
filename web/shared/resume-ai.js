@@ -63,6 +63,7 @@
     if (info.inviteRequired && !code) {
       field?.focus();
       if (action === "tailor") throw new Error("请先填写体验码，再生成建议。");
+      if (action === "match") throw new Error("请先填写体验码，再点「AI 分析匹配」。");
       throw new Error(root.querySelector('[data-ai="retry-file"]')
         ? "请先填写体验码，再点「重试读取」。"
         : "请先填写体验码，再选择文件。");
@@ -174,6 +175,27 @@
       return text.trim() ? [{ id: b.id, text, heading }] : [];
     });
   }
+  function matchFacts(library, demo) {
+    const draft = app().get("resumeDraft", null);
+    const resume = !demo && draft && !draft.sample ? textBlocks(draft.blocks || []) : [];
+    const experiences = library.filter(item =>
+      Boolean(item.demo || item.sample || String(item.id).startsWith("demo-")) === demo
+    ).map(item => ({
+      text: [item.role, item.action, item.result, item.description, item.text]
+        .filter(value => typeof value === "string" && value.trim()).join("\n"),
+    }));
+    return [
+      ...resume.slice(0, 15).map((item, index) => ({ id: "r" + index, text: item.text, source: "当前简历正文" })),
+      ...experiences.filter(item => item.text).slice(0, 20)
+        .map((item, index) => ({ id: "e" + index, text: item.text, source: demo ? "示例经历" : "经历库" })),
+    ].map(item => ({ ...item, text: item.text.slice(0, 480) }));
+  }
+  function match(jobs, facts, root, signal) {
+    return request("match", {
+      jobs: jobs.map(({id, company, role, text, requirements, bonus}) => ({id, company, role, text, requirements, bonus})),
+      facts: facts.map(({id, text}) => ({id, text})),
+    }, root, signal);
+  }
   function choose(job) {
     const A = app(), all = sources(A);
     const target = { id: job.id, revision: job.revision, role: job.role, company: job.company,
@@ -265,5 +287,5 @@
       };
     });
   }
-  window.FolioAI = { choose, readFile, getStatus, bindGate, gate, statusLine };
+  window.FolioAI = { choose, readFile, getStatus, bindGate, gate, statusLine, match, matchFacts };
 })();

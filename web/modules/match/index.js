@@ -178,12 +178,18 @@
       }
     );
   }
-  function analyse(jd, library) {
+  function analyse(jd, library, ai, sources) {
     const requirements = [...new Set(jd.requirements || [])];
     const eligible = jd.sample
       ? library
       : library.filter((f) => !f.demo && !f.sample);
-    const rows = requirements.map((r) => evidence(jd, r, eligible));
+    const suggestions = new Map(ai?.rows.map(row => [row.requirement, row]));
+    const rows = requirements.map(requirement => {
+      const existing = evidence(jd, requirement, eligible);
+      const item = suggestions.get(requirement);
+      if (!item || ["direct", "gap"].includes(existing.kind)) return existing;
+      return { ...item, source: sources.get(item.factId), title: "AI 对照" };
+    });
     const counts = Object.fromEntries(
       Object.keys(kinds).map((k) => [
         k,
@@ -198,6 +204,7 @@
       revision: jd.revision,
       rows,
       counts,
+      ai: ai && { summary: ai.summary, question: ai.question },
       coverage: rows.length
         ? (counts.direct + 0.5 * counts.partial) / rows.length
         : 0,
@@ -224,9 +231,11 @@
     );
   }
   function signature(list) {
+    const draft = A().get("resumeDraft", null);
     return JSON.stringify([
       list.map((j) => [j.id, j.revision, j.preference]),
       facts().map((f) => [f.title, f.action, f.result, f.status]),
+      draft && !draft.sample ? [draft.id, draft.revision, draft.updatedAt] : null,
     ]);
   }
   function select(id) {
@@ -325,6 +334,7 @@
       list[0]?.id;
     let busy = false;
     let dragCount = 0;
+    const ai = window.FolioAI;
     root.innerHTML =
       '<div class="match-page"><header class="match-head"><div><h1>岗位匹配分析台</h1><p>把心仪的岗位放在一起，找到经历与机会的交集。</p></div><button class="match-btn match-dark" data-add>' +
       symbol("plus") +
@@ -334,7 +344,9 @@
       symbol("spark") +
       '分析匹配</button></div><div class="match-deckswitch" hidden></div><div class="match-deck"></div><div class="match-boardfoot"><span>' +
       symbol("upload", 14) +
-      '支持拖入 JD 文本或截图</span><span class="match-legend">点击牌卡核对岗位详情</span></div></section><div class="match-status" aria-live="polite"></div><section class="match-result"></section></div>';
+      '支持拖入 JD 文本或截图</span><span class="match-legend">点击牌卡核对岗位详情</span></div><div class="match-ai-controls" hidden>' +
+      (ai?.gate || "") + '<p></p></div></section>' +
+      '<div class="match-status" role="status" aria-live="polite"></div><button type="button" class="match-btn" data-local hidden>用本地规则比较</button><section class="match-result"></section></div>';
     const q = (s) => root.querySelector(s);
     const deck = q(".match-deck"),
       board = q(".match-board");
@@ -408,12 +420,16 @@
             cards();
             results();
             q(".match-status").textContent = "";
+            q("[data-local]").hidden = true;
           }),
       );
       q(".match-boardhead h2").textContent =
         demoDeck && list.length ? "示例岗位牌组" : "我的岗位牌组";
-      q("[data-analyse]").innerHTML =
-        symbol("spark") + (report ? "重新分析" : "分析匹配");
+      q("[data-analyse]").innerHTML = symbol("spark") + "AI 分析匹配";
+      q(".match-ai-controls").hidden = !list.length;
+      q(".match-ai-controls p").textContent = demoDeck
+        ? "AI 使用示例岗位和示例经历。"
+        : "AI 会对照牌组 JD、已确认经历和当前简历正文。";
       deck.replaceChildren();
       ordered().forEach((j) => deck.append(makeCard(j)));
       if (!list.length)
@@ -432,16 +448,18 @@
       list = deckRows();
       report = A().get(reportKey(), null);
     }
-    async function start() {
+    async function start(useAI) {
       if (busy || !list.length) return;
       busy = true;
       const button = q("[data-analyse]");
+      const local = q("[data-local]");
+      local.hidden = true;
       button.disabled = true;
       q("[data-add]").disabled = true;
-      button.innerHTML = symbol("spark") + "比较中";
+      button.innerHTML = symbol("spark") + (useAI ? "AI 分析中" : "比较中");
       const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
       const status = q(".match-status");
-      status.textContent = "正在对照岗位意向、明确要求和已确认经历…";
+      status.textContent = useAI ? "AI 正在对照岗位要求和你的经历…" : "正在用本地规则对照岗位和经历…";
       const cards = [...deck.children];
       const rects = new Map(
         cards.map((c) => [c.dataset.id, c.getBoundingClientRect()]),
@@ -453,13 +471,14 @@
       );
       const animations = [];
       const sleep = (n) => new Promise((resolve) => setTimeout(resolve, n));
+      const controller = new AbortController();
+      const observer = new MutationObserver(() => {
+        if (!root.contains(board)) controller.abort();
+      });
+      observer.observe(root, { childList: true });
       try {
         board.classList.add("match-working");
-        const result = order(list.map((j) => analyse(j, facts())));
-        report = { items: result, signature: signature(list), at: Date.now() };
-        if (A().set(reportKey(), report) === false) {
-          status.textContent = "分析结果保留在当前页面，本机空间不足。";
-        }
+        const liftTime = reduced ? Promise.resolve() : sleep(730);
         if (!reduced) {
           cards.forEach((c, i) =>
             animations.push(
@@ -471,9 +490,17 @@
               }),
             ),
           );
-          await sleep(730);
         }
+        const library = facts(), inputSignature = signature(list);
+        const modelFacts = useAI ? ai.matchFacts(library, demoDeck) : [];
+        const model = useAI ? await ai.match(list, modelFacts, board, controller.signal) : null;
+        await liftTime;
         if (!root.contains(board) || run !== token) return;
+        const answers = new Map(model?.jobs.map(item => [item.id, item]));
+        const sources = new Map(modelFacts.map(item => [item.id, item.source]));
+        const result = order(list.map(j => analyse(j, library, answers.get(j.id), sources)));
+        report = { items: result, signature: inputSignature, at: Date.now(), mode: useAI ? "ai" : "local" };
+        const saved = A().set(reportKey(), report) !== false;
         current = result[0]?.id;
         animations.splice(0).forEach((a) => a.cancel());
         ordered().forEach((j) =>
@@ -525,10 +552,17 @@
           await Promise.all(animations.map((a) => a.finished.catch(() => {})));
         }
         if (!root.contains(board) || run !== token) return;
-        status.innerHTML =
-          symbol("check", 15) + "已按你的岗位意向与经历证据排序";
+        status.textContent = (useAI ? "AI 分析已完成，已更新岗位比较。" : "本地规则比较已完成。") +
+          (saved ? "" : "浏览器空间不足，结果仅保留在当前页面。");
         results();
+        q(".match-result h2")?.scrollIntoView({ behavior: reduced ? "instant" : "smooth", block: "nearest" });
+      } catch (error) {
+        if (!root.contains(board) || run !== token) return;
+        status.textContent = (useAI ? "AI 分析未完成。 " : "比较未完成。 ") +
+          (error.name === "TimeoutError" ? "请求超时，请重试。" : error.message);
+        local.hidden = !useAI;
       } finally {
+        observer.disconnect();
         animations.forEach((a) => a.cancel());
         cards.forEach((c) => (c.style.zIndex = ""));
         if (root.contains(board)) {
@@ -536,7 +570,7 @@
           busy = false;
           button.disabled = false;
           q("[data-add]").disabled = false;
-          button.innerHTML = symbol("spark") + "重新分析";
+          button.innerHTML = symbol("spark") + "AI 分析匹配";
         }
       }
     }
@@ -590,7 +624,7 @@
         '<div class="match-sectionhead"><h2>岗位比较</h2><span class="match-meta">' +
         (stale
           ? "资料有更新，重新分析可刷新结果"
-          : "按意向、必需项缺口和证据覆盖排序") +
+          : (report.mode === "ai" ? "AI 分析 · " : "本地规则 · ") + "按意向、必需项缺口和证据覆盖排序") +
         '</span></div><div class="match-scroll"><table class="match-table"><thead><tr><th scope="col">比较项</th>' +
         reports
           .map((r, i) => {
@@ -642,7 +676,10 @@
         esc(data.revision) +
         "</span><h3>" +
         esc(data.role) +
-        '的推荐依据</h3></div></div><div class="match-facts">' +
+        '的推荐依据</h3></div></div>' +
+        (data.ai ? '<div class="match-ai-insight"><strong>AI 岗位解读</strong><p>' + esc(data.ai.summary) + '</p>' +
+          (data.ai.question ? '<p><strong>建议补充</strong>　' + esc(data.ai.question) + '</p>' : '') + '</div>' : '') +
+        '<div class="match-facts">' +
         (data.rows
           .map(
             (row) =>
@@ -657,6 +694,7 @@
               "</summary><p>" +
               esc(row.quote) +
               "</p>" +
+              (row.reason ? "<p>" + esc(row.reason) + "</p>" : "") +
               (row.source
                 ? "<small>" +
                   esc(row.title) +
@@ -735,7 +773,8 @@
       });
     }
     q("[data-add]").onclick = () => edit();
-    q("[data-analyse]").onclick = start;
+    q("[data-analyse]").onclick = () => start(true);
+    q("[data-local]").onclick = () => start(false);
     board.addEventListener("dragenter", (e) => {
       if (!e.dataTransfer.types.includes("Files") || busy) return;
       e.preventDefault();
@@ -760,7 +799,9 @@
     });
     cards();
     results();
-    if (report) q("[data-analyse]").innerHTML = symbol("spark") + "重新分析";
+    ai?.getStatus().then(info => {
+      if (root.contains(board)) ai.bindGate(board, info);
+    });
   }
   function attachmentDB() {
     return new Promise((resolve, reject) => {

@@ -54,6 +54,45 @@ function resumeInput(input) {
   }
   return input.map(({id, text, heading}) => ({ id, text, heading: String(heading || "").slice(0, 140) }));
 }
+function matchInput(body) {
+  if (!Array.isArray(body?.jobs) || !body.jobs.length || body.jobs.length > 8) {
+    throw new AIError(400, "请保留 1 至 8 份岗位进行本次 AI 分析。");
+  }
+  const jobs = body.jobs.map(input => {
+    const job = jdInput(input);
+    if (!text(input.id) || input.id.length > 100) throw new AIError(400, "岗位资料缺少有效标识。");
+    return { ...job, id: input.id, requirements: [...new Set(job.requirements)] };
+  });
+  if (new Set(jobs.map(job => job.id)).size !== jobs.length ||
+      jobs.reduce((size, job) => size + job.text.length, 0) > 36000) {
+    throw new AIError(400, "岗位重复或原文过长，请分开分析。");
+  }
+  const facts = body.facts == null || (Array.isArray(body.facts) && !body.facts.length)
+    ? [] : resumeInput(body.facts);
+  return { jobs, facts };
+}
+
+function matchResults(output, jobs, facts) {
+  const answers = new Map(Array.isArray(output?.jobs) ? output.jobs.map(item => [item?.id, item]) : []);
+  const evidence = new Map(facts.map(fact => [fact.id, fact.text]));
+  return jobs.map(job => {
+    const answer = answers.get(job.id);
+    const summary = text(answer?.summary);
+    if (!summary) throw new AIError(502, "AI 未返回完整的岗位解读，请重新分析。");
+    const rows = new Map();
+    for (const item of Array.isArray(answer.rows) ? answer.rows : []) {
+      if (!item || !job.requirements.includes(item.requirement) || rows.has(item.requirement)) continue;
+      const quote = text(item.quote);
+      const reason = text(item.reason);
+      if (!["direct", "partial"].includes(item.kind) || !reason || quote.length < 3 ||
+          quote.length > 400 || !evidence.get(item.factId)?.includes(quote)) continue;
+      rows.set(item.requirement, {
+        requirement: item.requirement, kind: item.kind, factId: item.factId, quote, reason: reason.slice(0, 250),
+      });
+    }
+    return { id: job.id, summary: summary.slice(0, 350), question: text(answer.question).slice(0, 220), rows: [...rows.values()] };
+  });
+}
 function approvedProposals(output, jd, blocks) {
   if (!Array.isArray(output?.edits)) throw new AIError(502, "模型返回的建议格式无效，可以重试。");
   const originals = new Map(blocks.map(b => [b.id, b.text]));
@@ -162,8 +201,27 @@ export function createAI(env = process.env, fetchImpl = fetch) {
     const questions = Array.isArray(output.questions) ? output.questions.filter(q => !!text(q)).slice(0, 3).map(q => q.slice(0, 220)) : [];
     return { edits, questions, skillRevision: skill.revision };
   }
+  async function match(body, signal = AbortSignal.timeout(45000)) {
+    const { jobs, facts } = matchInput(body);
+    let skill;
+    try {
+      skill = loadSkill("match", "job-evidence-match-cn");
+    } catch {
+      throw new AIError(503, "服务端未能读取岗位匹配技能，请检查技能目录。");
+    }
+    const output = await ask([
+      "按工作台技能分析每份 JD。summary 用中文解释该岗位最看重什么，只根据其原文写。question 给一个最值得向用户核实的证据问题，不需要时留空。没有事实时只解读 JD、指出待补材料。",
+      "rows 只列能逐字引用可信经历或简历正文的明确必需项，最多每份 5 条，requirement 必须逐字取自该岗位 requirements。quote 必须是同一 fact 正文的逐字连续片段。仅同一词或主题相似不算支持。direct 要满足关键动作及范围；partial 要指出仍缺的动作或范围。禁止代替用户确认硬缺口，禁止推测未提供的经历。",
+      '输出 JSON {"jobs":[{"id":"岗位 ID","summary":"岗位重点","question":"优先补问","rows":[{"requirement":"已核对要求","kind":"direct 或 partial","factId":"事实 ID","quote":"逐字证据","reason":"为什么支持或还缺什么"}]}]}。每个岗位都必须返回一次。',
+      skill.content,
+    ].join("\n\n"), JSON.stringify({ jobs, facts }), signal);
+    return {
+      jobs: matchResults(output, jobs, facts),
+      skillRevision: digest(skill.content).toString("hex").slice(0, 12),
+    };
+  }
   function readDocument(body, signal = AbortSignal.timeout(45000)) {
     return extractDocument(body, images => transcribe(images, signal));
   }
-  return { status, authorize, tailor, readDocument };
+  return { status, authorize, tailor, match, readDocument };
 }

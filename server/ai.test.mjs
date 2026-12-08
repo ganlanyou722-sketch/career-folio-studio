@@ -12,6 +12,37 @@ const reply = body => new Response(JSON.stringify({choices:[{message:{content:JS
 const jd = { role:"产品运营", text:"协助汇总试点反馈", requirements:["协助汇总试点反馈"] };
 const blocks = [{id:"a", text:"团队试点期间，协助梳理20条反馈。"}, {id:"b",text:"参与撰写复盘。"}, {id:"c",text:"整理试用记录。"}];
 
+test("calls DeepSeek for job analysis and keeps only evidence found in the supplied source", async () => {
+  const jobs = [{ ...jd, id: "operations", requirements: [jd.text, "撰写季度报告"] }];
+  const ai = createAI({ DEEPSEEK_API_KEY: "fixture-secret" }, async (url, options) => {
+    assert.equal(url.href, "https://api.deepseek.com/chat/completions");
+    const { messages, model } = JSON.parse(options.body);
+    assert.equal(model, "deepseek-flash");
+    assert.match(messages[0].content, /岗位匹配分析台/);
+    assert.equal(JSON.parse(messages[1].content).jobs[0].id, "operations");
+    return reply({ jobs: [{
+      id: "operations", summary: "岗位重视试点反馈整理", question: "是否写过季度报告？",
+      rows: [
+        { requirement: jd.text, kind: "partial", factId: "a", quote: "协助梳理20条反馈", reason: "已有反馈梳理，待确认汇总方式" },
+        { requirement: "撰写季度报告", kind: "direct", factId: "a", quote: "独立完成季度报告", reason: "伪造证据" },
+      ],
+    }] });
+  });
+  const result = await ai.match({ jobs, facts: blocks });
+  assert.match(result.skillRevision, /^[\da-f]{12}$/);
+  assert.equal(result.jobs[0].summary, "岗位重视试点反馈整理");
+  assert.deepEqual(result.jobs[0].rows.map(row => row.factId), ["a"]);
+});
+
+test("supports JD-only analysis and reports incomplete model output as a failure", async () => {
+  const ai = createAI(env, async () => reply({ jobs: [] }));
+  const jobs = [{ ...jd, id: "operations" }];
+  await assert.rejects(ai.match({ jobs, facts: "invalid" }), { status: 400 });
+  await assert.rejects(ai.match({ jobs, facts: [] }), { status: 502 });
+  const configured = createAI(env, async () => reply({ jobs: [{ id: "operations", summary: "核对反馈记录", rows: [] }] }));
+  assert.equal((await configured.match({ jobs })).jobs[0].summary, "核对反馈记录");
+});
+
 test("reads current skills, validates evidence, then checks the surviving edits", async () => {
   const requests = [];
   const ai = createAI(env, async (_url, options) => {
